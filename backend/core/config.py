@@ -1,6 +1,9 @@
-from pydantic_settings import BaseSettings
-from pydantic import Field, field_validator
 from functools import lru_cache
+from pathlib import Path
+from pydantic import Field, field_validator
+from pydantic_settings import BaseSettings
+
+_BACKEND_ENV = Path(__file__).resolve().parents[1] / ".env"
 
 
 class Settings(BaseSettings):
@@ -98,7 +101,7 @@ class Settings(BaseSettings):
         return v
 
     model_config = {
-        "env_file": ".env",
+        "env_file": (str(_BACKEND_ENV), ".env"),
         "env_file_encoding": "utf-8",
         "populate_by_name": True,   # allow access by field name AND alias
         "extra": "ignore",          # ignore unknown env vars silently

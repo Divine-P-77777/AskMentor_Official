@@ -39,3 +39,5 @@ backend/*.log
 backend/rag/models/  # HuggingFace might cache here
 backend/rag/cache/
 frontend/.turbo/
+docs/credentials.md
+docs/futureworkthesis.md

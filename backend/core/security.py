@@ -16,29 +16,31 @@ _jwks_cache: Optional[Dict[str, Any]] = None
 _jwks_last_fetch: float = 0
 JWKS_CACHE_TTL = 3600  # 1 hour
 
-async def get_jwks() -> Dict[str, Any]:
+async def get_jwks(force_refresh: bool = False) -> Dict[str, Any]:
     """Fetch and cache JWKS from Supabase."""
     global _jwks_cache, _jwks_last_fetch
     now = time.time()
-    
-    if _jwks_cache and (now - _jwks_last_fetch < JWKS_CACHE_TTL):
+
+    if not force_refresh and _jwks_cache and (now - _jwks_last_fetch < JWKS_CACHE_TTL):
         return _jwks_cache
-        
+
+    if not settings.SUPABASE_URL:
+        print("DEBUG: SUPABASE_URL is empty; cannot fetch JWKS.")
+        return {"keys": []}
+
     # Use the public .well-known JWKS endpoint (no auth header needed)
-    jwks_url = f"{settings.SUPABASE_URL}/auth/v1/.well-known/jwks.json"
-    async with httpx.AsyncClient() as client:
+    jwks_url = f"{settings.SUPABASE_URL.rstrip('/')}/auth/v1/.well-known/jwks.json"
+    headers = {"apikey": settings.SUPABASE_ANON_KEY} if settings.SUPABASE_ANON_KEY else {}
+    async with httpx.AsyncClient(timeout=10.0) as client:
         try:
-            response = await client.get(
-                jwks_url,
-                headers={"apikey": settings.SUPABASE_ANON_KEY}
-            )
+            response = await client.get(jwks_url, headers=headers)
             response.raise_for_status()
             _jwks_cache = response.json()
             _jwks_last_fetch = now
             print(f"DEBUG: Successfully fetched JWKS from {jwks_url}")
             return _jwks_cache
         except Exception as e:
-            print(f"DEBUG: Failed to fetch JWKS: {str(e)}")
+            print(f"DEBUG: Failed to fetch JWKS from {jwks_url}: {str(e)}")
             # Fallback to local secret if JWKS fetch fails
             return {"keys": []}
 
@@ -57,12 +59,16 @@ async def verify_supabase_token(
         # 2. Handle ES256 (New/ECC keys) via JWKS
         if alg == "ES256":
             jwks = await get_jwks()
-            # Find the matching key in JWKS
             key_data = next((k for k in jwks.get("keys", []) if k.get("kid") == kid), None)
-            
+
+            # Force-refresh once in case Supabase rotated keys or cache was cold/stale
             if not key_data:
-                print(f"DEBUG: ES256 key {kid} not found in JWKS. Falling back.")
-                # We can't verify ES256 without the key
+                jwks = await get_jwks(force_refresh=True)
+                key_data = next((k for k in jwks.get("keys", []) if k.get("kid") == kid), None)
+
+            if not key_data:
+                available_kids = [k.get("kid") for k in jwks.get("keys", [])]
+                print(f"DEBUG: ES256 key {kid} not found in JWKS (available={available_kids}).")
                 raise JWTError("Public key not found in JWKS")
                 
             payload = jwt.decode(

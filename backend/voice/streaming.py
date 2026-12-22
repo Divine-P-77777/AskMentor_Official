@@ -13,7 +13,9 @@ Also handles:
 
 import base64
 import asyncio
+import json
 import logging
+import time
 
 from backend.voice.connection_manager import manager
 from backend.voice.tts               import stream_tts
@@ -72,11 +74,14 @@ async def process_voice_turn(
     user_id:      str,
     chat_history: list,
     token:        str | None = None,
+    metrics_out:  dict | None = None,
 ) -> str:
     """
     Execute one full voice interaction turn.
 
     Returns the detected language (may differ from input if auto-switched).
+    If ``metrics_out`` is provided, populates per-stage latency (ms) and
+    payload stats in-place for baseline benchmarking.
 
     Flow:
       1. Detect language from user text → emit language_switch if changed
@@ -86,13 +91,17 @@ async def process_voice_turn(
       5. Send audio chunks over WebSocket (with interruption checks)
       6. Send final ai_transcript + speaking_done events & save asynchronously
     """
+    t_turn_start = time.perf_counter()
     user_text = user_text.strip()
     if not user_text:
         return language
 
     # Step 1: Auto language detection 
+    t_lang_start = time.perf_counter()
     detected_lang = detect_language(user_text)
-    if detected_lang != language:
+    lang_detect_ms = (time.perf_counter() - t_lang_start) * 1000.0
+    lang_switched = detected_lang != language
+    if lang_switched:
         logger.debug(f"[Stream] Lang switch: {language!r} to{detected_lang!r} for session {session_id[:8]}")
 
         language = detected_lang
@@ -103,6 +112,7 @@ async def process_voice_turn(
     clear_interrupt(session_id)
 
     # Step 3: RAG retrieval
+    t_rag_start = time.perf_counter()
     try:
         chunks = await retrieve_similar_chunks(bot_id, user_text, top_k=settings.TOP_K_RESULTS, token=token)
         chunk_texts = [c.get("content", c.get("chunk_text", "")) for c in chunks]
@@ -110,8 +120,10 @@ async def process_voice_turn(
     except Exception as exc:
         logger.warning(f"[Stream] RAG failed (answering without context): {exc}")
         chunk_texts = []
+    rag_ms = (time.perf_counter() - t_rag_start) * 1000.0
 
     # Step 4: Build live-mode system prompt (Cached and Persona-Aware)
+    t_prompt_start = time.perf_counter()
     bot_cache_key = f"bot_config:{bot_id}"
     bot = await get_cache(bot_cache_key)
     bot_name = bot.get("name", "AI Mentor") if bot else "AI Mentor"
@@ -126,18 +138,34 @@ async def process_voice_turn(
         mode="live",
         max_tokens=6000,
     )
+    prompt_ms = (time.perf_counter() - t_prompt_start) * 1000.0
 
     # Step 5: Build LLM token stream (async)
     llm_stream = _build_llm_stream(system_prompt, trimmed_history, user_text)
 
     # Step 6: Route to TTS and stream audio 
     full_response_chunks: list[str] = []
+    llm_timings: dict[str, float | None] = {
+        "t_llm_start": None,
+        "t_first_token": None,
+        "t_last_token": None,
+    }
 
     async def text_iterator():
         """Collect LLM tokens while yielding them to TTS asynchronously."""
+        llm_timings["t_llm_start"] = time.perf_counter()
         async for token_str in llm_stream:
+            now = time.perf_counter()
+            if llm_timings["t_first_token"] is None:
+                llm_timings["t_first_token"] = now
+            llm_timings["t_last_token"] = now
             full_response_chunks.append(token_str)
             yield token_str
+
+    audio_chunks_count = 0
+    audio_bytes_total = 0
+    t_first_audio_sent: float | None = None
+    t_tts_start = time.perf_counter()
 
     try:
         audio_generator, audio_fmt = await stream_tts(text_iterator(), language, voice_gender)
@@ -148,10 +176,17 @@ async def process_voice_turn(
                 logger.debug(f"[Stream] Audio interrupted for session {session_id[:8]}")
                 raise asyncio.CancelledError()
 
+            if t_first_audio_sent is None:
+                t_first_audio_sent = time.perf_counter()
+            audio_chunks_count += 1
+            audio_bytes_total += len(audio_chunk)
+
             chunk_b64 = base64.b64encode(audio_chunk).decode("utf-8")
             sent = await manager.send_json(session_id, audio_chunk_event(chunk_b64, audio_fmt))
             if not sent:
                 break   # Connection dropped
+
+        t_audio_end = time.perf_counter()
 
         # Step 7: Send transcript + done signal 
         final_text = "".join(full_response_chunks).strip()
@@ -159,6 +194,34 @@ async def process_voice_turn(
             await manager.send_json(session_id, ai_transcript_event(final_text))
 
         await manager.send_json(session_id, speaking_done_event())
+
+        t_turn_end = time.perf_counter()
+        t_llm_start = llm_timings["t_llm_start"]
+        t_first_token = llm_timings["t_first_token"]
+        t_last_token = llm_timings["t_last_token"]
+
+        turn_metrics = {
+            "session_id": session_id[:8],
+            "language": language,
+            "lang_switched": lang_switched,
+            "tts_engine": "sarvam" if language == "hi" else "elevenlabs",
+            "audio_format": audio_fmt,
+            "lang_detect_ms": round(lang_detect_ms, 2),
+            "rag_ms": round(rag_ms, 2),
+            "prompt_ms": round(prompt_ms, 2),
+            "llm_ttft_ms": round((t_first_token - t_llm_start) * 1000.0, 2) if (t_llm_start and t_first_token) else None,
+            "llm_total_ms": round((t_last_token - t_llm_start) * 1000.0, 2) if (t_llm_start and t_last_token) else None,
+            "tts_ttfb_ms": round((t_first_audio_sent - t_tts_start) * 1000.0, 2) if t_first_audio_sent else None,
+            "tts_total_ms": round((t_audio_end - t_tts_start) * 1000.0, 2),
+            "server_ttfa_ms": round((t_first_audio_sent - t_turn_start) * 1000.0, 2) if t_first_audio_sent else None,
+            "turn_total_ms": round((t_turn_end - t_turn_start) * 1000.0, 2),
+            "audio_chunks": audio_chunks_count,
+            "audio_bytes": audio_bytes_total,
+            "response_chars": len(final_text),
+        }
+        if metrics_out is not None:
+            metrics_out.update(turn_metrics)
+        logger.info("[VoiceMetrics] %s", json.dumps(turn_metrics))
 
         # Success path memory persistence: save full response asynchronously in background
         if final_text:

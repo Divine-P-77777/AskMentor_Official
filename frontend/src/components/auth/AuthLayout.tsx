@@ -19,15 +19,45 @@ export function AuthLayout({ children, type }: AuthLayoutProps) {
 
   // AUTH GUARD: Prevent logged-in users from seeing sign-in/sign-up
   useEffect(() => {
+    let active = true;
     const checkUser = async () => {
-      const { data: { user } } = await supabase.auth.getUser();
-      if (user) {
-        router.replace("/dashboard");
-      } else {
-        setCheckingAuth(false);
+      try {
+        const { data: { session } } = await supabase.auth.getSession();
+        if (!session) {
+          if (active) setCheckingAuth(false);
+          return;
+        }
+
+        const { data: { user }, error } = await supabase.auth.getUser();
+        if (error || !user) {
+          await supabase.auth.signOut({ scope: "local" });
+          if (active) setCheckingAuth(false);
+          return;
+        }
+
+        const { data: profile } = await supabase
+          .from("users")
+          .select("role, onboarding_completed")
+          .eq("id", user.id)
+          .maybeSingle();
+
+        if (!active) return;
+
+        if (!profile?.onboarding_completed) {
+          router.replace("/onboarding");
+        } else if (profile?.role === "alumni") {
+          router.replace("/dashboard");
+        } else {
+          router.replace("/explore");
+        }
+      } catch {
+        if (active) setCheckingAuth(false);
       }
     };
     checkUser();
+    return () => {
+      active = false;
+    };
   }, [router]);
 
   if (checkingAuth) {

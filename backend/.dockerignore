@@ -1,15 +1,47 @@
-__pycache__
-*.pyc
-*.pyo
+# Python bytecode & cache
+__pycache__/
+**/__pycache__/
+*.py[cod]
+*$py.class
+*.so
+
+# Virtual Environments
+venv/
+venv
+.venv/
+.venv
+**/venv/
+**/venv
+**/.venv
+env/
+ENV/
+
+# Environment & Secret files
 .env
 .env.*
-venv/
-.venv/
-*.egg-info
+!.env.example
+
+# Git & IDE
+.git/
+.gitignore
+.vscode/
+.idea/
+*.swp
+*.swo
+.DS_Store
+
+# Logs & temp files
+*.log
+ngrok.log
+*.md
+
+# Builds & testing
+*.egg-info/
 dist/
 build/
-.git
-.gitignore
-*.md
-.pytest_cache
-.mypy_cache
+.pytest_cache/
+.mypy_cache/
+tests/
+Dockerfile*
+docker-compose*
+Caddyfile
