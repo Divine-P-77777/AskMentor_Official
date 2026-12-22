@@ -1,7 +1,8 @@
 import { UserProfile, Bot, IngestionBatch, DataSource, SourceType } from "../types";
 import { supabase } from "@/lib/supabase";
 
-const API_URL = `${process.env.NEXT_PUBLIC_API_URL}/api` || "http://localhost:8000/api";
+const API_BASE = (process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000").replace(/\/+$/, "");
+const API_URL = `${API_BASE}/api`;
 
 type HttpMethod = "GET" | "POST" | "PUT" | "DELETE" | "PATCH";
 
@@ -55,7 +56,9 @@ class ApiService {
 
     if (!response.ok) {
       const errorData = await response.json().catch(() => ({}));
-      throw new Error(errorData.detail || `API Request failed: ${response.statusText}`);
+      const err = new Error(errorData.detail || `API Request failed: ${response.statusText}`) as Error & { status?: number };
+      err.status = response.status;
+      throw err;
     }
 
     return response.json();

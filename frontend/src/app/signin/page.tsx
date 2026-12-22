@@ -7,11 +7,14 @@ import { supabase } from "@/lib/supabase";
 import { useToast } from "@/hooks/useToast";
 import { Loader } from "@/components/ui/Loader";
 import { FcGoogle } from "react-icons/fc";
-import { ArrowLeft, Mail, Lock, Eye, EyeOff, ArrowRight } from "lucide-react";
+import { ArrowLeft, Mail, Lock, Eye, EyeOff, ArrowRight, CheckCircle2 } from "lucide-react";
 
 export default function SignInPage() {
   const [isGoogleLoading, setIsGoogleLoading] = useState(false);
   const [isEmailLoading, setIsEmailLoading] = useState(false);
+  const [isForgotMode, setIsForgotMode] = useState(false);
+  const [isResetLoading, setIsResetLoading] = useState(false);
+  const [resetEmailSent, setResetEmailSent] = useState(false);
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
@@ -48,6 +51,105 @@ export default function SignInPage() {
       setIsEmailLoading(false);
     }
   };
+
+  const handleForgotPassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmedEmail = email.trim();
+    if (!trimmedEmail) {
+      showError("Please enter your email address.");
+      return;
+    }
+    setIsResetLoading(true);
+    try {
+      const { error } = await supabase.auth.resetPasswordForEmail(trimmedEmail, {
+        redirectTo: `${window.location.origin}/auth/reset-password`,
+      });
+      if (error) throw error;
+      setResetEmailSent(true);
+      showSuccess("Password reset link sent! Check your inbox.");
+    } catch (err: any) {
+      showError(err.message || "Failed to send password reset email.");
+    } finally {
+      setIsResetLoading(false);
+    }
+  };
+
+  const exitForgotMode = () => {
+    setIsForgotMode(false);
+    setResetEmailSent(false);
+  };
+
+  if (isForgotMode) {
+    return (
+      <AuthLayout type="signin">
+        <div className="space-y-5">
+          <button
+            type="button"
+            onClick={exitForgotMode}
+            className="inline-flex items-center gap-2 text-gray-400 hover:text-gray-900 transition-colors group cursor-pointer"
+          >
+            <ArrowLeft size={16} className="group-hover:-translate-x-1 transition-transform" />
+            <span className="text-sm font-medium">Back to Sign In</span>
+          </button>
+
+          <div>
+            <h1 className="text-3xl font-black text-gray-900 mb-1 tracking-tight">Reset Password</h1>
+            <p className="text-gray-400 text-sm font-medium">
+              Enter your account email and we&apos;ll send you a recovery link.
+            </p>
+          </div>
+
+          {resetEmailSent ? (
+            <div className="bg-orange-50 border border-orange-200 rounded-2xl p-5 space-y-3">
+              <div className="flex items-center gap-2.5 text-orange-600 font-bold">
+                <CheckCircle2 size={20} />
+                <span>Check your email</span>
+              </div>
+              <p className="text-sm text-gray-600 leading-relaxed">
+                If an account exists for <span className="font-semibold text-gray-900">{email}</span>, we sent a password reset link. Open it to set a new password.
+              </p>
+              <button
+                type="button"
+                onClick={exitForgotMode}
+                className="w-full h-12 bg-gray-900 text-white font-bold rounded-2xl hover:bg-orange-500 transition-all cursor-pointer"
+              >
+                Return to Sign In
+              </button>
+            </div>
+          ) : (
+            <form onSubmit={handleForgotPassword} className="space-y-4">
+              <div className="relative group">
+                <Mail size={18} className="absolute left-4 top-1/2 -translate-y-1/2 text-gray-300 group-focus-within:text-orange-400 transition-colors" />
+                <input
+                  type="email"
+                  placeholder="Email address"
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  required
+                  className="w-full h-13 bg-gray-50 border-2 border-gray-100 rounded-2xl pl-11 pr-4 text-gray-900 placeholder:text-gray-300 font-medium focus:outline-none focus:border-orange-400 focus:bg-white transition-all"
+                />
+              </div>
+
+              <button
+                type="submit"
+                disabled={isResetLoading || !email.trim()}
+                className="w-full h-13 bg-gray-900 text-white font-bold rounded-2xl flex items-center justify-center gap-2 hover:bg-orange-500 transition-all active:scale-[0.98] disabled:opacity-40 disabled:cursor-not-allowed group cursor-pointer"
+              >
+                {isResetLoading ? (
+                  <Loader size="22" color="white" />
+                ) : (
+                  <>
+                    Send Reset Link
+                    <ArrowRight size={18} className="group-hover:translate-x-1 transition-transform" />
+                  </>
+                )}
+              </button>
+            </form>
+          )}
+        </div>
+      </AuthLayout>
+    );
+  }
 
   return (
     <AuthLayout type="signin">
@@ -127,7 +229,14 @@ export default function SignInPage() {
 
           {/* Forgot Password */}
           <div className="text-right">
-            <button type="button" className="text-sm text-gray-400 hover:text-orange-500 font-medium transition-colors">
+            <button
+              type="button"
+              onClick={() => {
+                setResetEmailSent(false);
+                setIsForgotMode(true);
+              }}
+              className="text-sm text-gray-400 hover:text-orange-500 font-medium transition-colors cursor-pointer"
+            >
               Forgot password?
             </button>
           </div>

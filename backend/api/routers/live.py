@@ -14,6 +14,7 @@ Message handling is deliberately thin here — heavy work is delegated to:
 """
 
 import json
+import time
 import uuid
 import asyncio
 import logging
@@ -211,6 +212,7 @@ async def _run_voice_turn(
     token:        str,
 ) -> None:
     """Wrapper to run process_voice_turn and handle errors gracefully."""
+    t_dispatch_start = time.perf_counter()
     try:
         # Check credits (cache-optimized to prevent hitting Supabase on every single turn)
         bot_cache_key = f"bot_config:{bot_id}"
@@ -309,6 +311,8 @@ async def _run_voice_turn(
         await set_cache(cache_key, llm_history, expire=3600)
         asyncio.create_task(invalidate_cache(f"full_history:{bot_id}:{user_id}"))
 
+        t_before_pipeline = time.perf_counter()
+        turn_metrics: dict = {}
         await process_voice_turn(
             session_id=session_id,
             user_text=text,
@@ -318,6 +322,15 @@ async def _run_voice_turn(
             user_id=user_id,
             chat_history=chat_history,
             token=token,
+            metrics_out=turn_metrics,
+        )
+        t_done = time.perf_counter()
+        logger.info(
+            "[LiveMetrics] session=%s pre_turn_ms=%.2f e2e_server_ms=%.2f server_ttfa_ms=%s",
+            session_id[:8],
+            (t_before_pipeline - t_dispatch_start) * 1000.0,
+            (t_done - t_dispatch_start) * 1000.0,
+            turn_metrics.get("server_ttfa_ms"),
         )
     except asyncio.CancelledError:
         logger.debug(f"[Live] Voice turn cancelled for {session_id[:8]}")

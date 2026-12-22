@@ -18,11 +18,18 @@ function cn(...inputs: ClassValue[]) {
 export default function DashboardPage() {
   const [bots, setBots] = useState<any[]>([])
   const [loading, setLoading] = useState(true)
+  const [accessError, setAccessError] = useState<string | null>(null)
   const { showError } = useToast()
   const router = useRouter()
 
   useEffect(() => {
     const checkAccess = async () => {
+      const { data: { session } } = await supabase.auth.getSession()
+      if (!session) {
+        router.replace("/signin")
+        return
+      }
+
       try {
         // Always read role from our DB via API (NOT user_metadata — that's OAuth data from Google)
         const profile = await api.getCurrentUser()
@@ -35,13 +42,20 @@ export default function DashboardPage() {
           return
         }
         fetchBots()
-      } catch {
-        // Not authenticated or request failed
-        router.replace("/signin")
+      } catch (err: any) {
+        if (err?.status === 401) {
+          // Backend rejected the token; clear local session before redirecting so /signin won't bounce back
+          await supabase.auth.signOut({ scope: "local" })
+          router.replace("/signin")
+          return
+        }
+        // Backend unreachable or 5xx — stay here with a retry option instead of looping /dashboard <-> /signin
+        setAccessError(err?.message || "Could not reach the backend server.")
+        setLoading(false)
       }
     }
     checkAccess()
-  }, [])
+  }, [router])
 
   const fetchBots = async () => {
     try {
@@ -123,7 +137,26 @@ export default function DashboardPage() {
           />
         </div>
 
-        {loading ? (
+        {accessError ? (
+          <div className="flex flex-col items-center justify-center py-16 text-center border-2 border-orange-100 rounded-[40px] bg-white p-8 space-y-4">
+            <h4 className="text-xl font-black text-gray-900">Unable to load dashboard</h4>
+            <p className="text-gray-500 font-medium max-w-md">{accessError}</p>
+            <div className="flex gap-3 pt-2">
+              <button
+                onClick={() => window.location.reload()}
+                className="px-6 py-3 bg-gray-900 text-white font-bold rounded-2xl hover:bg-orange-500 transition-all cursor-pointer"
+              >
+                Retry
+              </button>
+              <button
+                onClick={handleSignOut}
+                className="px-6 py-3 bg-gray-100 text-gray-700 font-bold rounded-2xl hover:bg-gray-200 transition-all cursor-pointer"
+              >
+                Sign Out
+              </button>
+            </div>
+          </div>
+        ) : loading ? (
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-8">
             {[1, 2, 3].map((i) => (
               <div 
